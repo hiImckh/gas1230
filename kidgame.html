@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>角色圖鑑與音效展示</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      background-color: #f7f8fa;
+      font-family: "Microsoft JhengHei", "Noto Sans TC", sans-serif;
+    }
+
+    .container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+      padding: 24px;
+    }
+
+    /* 對應線框圖上方矩形顯示框 */
+    .display-box {
+      width: 280px;
+      height: 340px;
+      border: 5px solid #000;
+      background-color: #fff;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      overflow: hidden;
+      position: relative;
+      padding: 8px;
+    }
+
+    .display-box img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+
+    .status-text {
+      color: #555;
+      font-size: 16px;
+      text-align: center;
+      line-height: 1.5;
+      padding: 12px;
+    }
+
+    .caption {
+      font-size: 16px;
+      font-weight: 600;
+      color: #222;
+      min-height: 24px;
+    }
+
+    /* 對應線框圖下方 1 2 3 按鈕列 */
+    .button-row {
+      display: flex;
+      justify-content: center;
+      gap: 36px;
+    }
+
+    .num-btn {
+      width: 64px;
+      height: 64px;
+      font-size: 36px;
+      font-weight: 800;
+      border: 3px solid transparent;
+      border-radius: 12px;
+      background-color: transparent;
+      color: #000;
+      cursor: pointer;
+      transition: transform 0.12s ease, background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .num-btn:hover {
+      background-color: #e9ecef;
+      border-color: #000;
+    }
+
+    .num-btn:active {
+      transform: scale(0.94);
+    }
+
+    .num-btn.active {
+      background-color: #000;
+      color: #fff;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="display-box" id="displayBox">
+      <div class="status-text" id="statusText">請點擊下方按鈕 1、2 或 3</div>
+      <img id="characterImg" alt="角色圖片" />
+    </div>
+
+    <div class="caption" id="caption"></div>
+
+    <div class="button-row">
+      <button class="num-btn" data-id="1">1</button>
+      <button class="num-btn" data-id="2">2</button>
+      <button class="num-btn" data-id="3">3</button>
+    </div>
+  </div>
+
+  <script>
+    // 請將下方網址替換為您部署完成的 Google Apps Script Web App URL（結尾為 /exec）
+    const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxxs1Qikn60R251XWmC5J5kHBMA_u9n7HzcWcfm1sEyao_2hpOkgaSOM3OEsh7wfQ4R/exec";
+
+    const SOUND_MAP = {
+      "1": "1.wav",
+      "2": "2.wav",
+      "3": "3.wav"
+    };
+
+    // 前端快取，第二次點擊同一個按鈕可瞬間切換不需重複等待 GAS
+    const imageCache = {};
+
+    const characterImg = document.getElementById("characterImg");
+    const statusText = document.getElementById("statusText");
+    const caption = document.getElementById("caption");
+    const buttons = document.querySelectorAll(".num-btn");
+
+    // Web Audio API 備用合成音效（無外部 .wav 檔時自動播放）
+    function playSynthSound(id) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      const ctx = new AudioCtx();
+      const melodies = {
+        "1": [523.25, 659.25, 783.99, 1046.5], // 哆啦A夢：明亮上升 C-E-G-C
+        "2": [659.25, 783.99, 659.25, 880.0],  // Hello Kitty：輕快跳躍
+        "3": [587.33, 659.25, 783.99, 659.25]  // 櫻桃小丸子：活潑旋律
+      };
+
+      const notes = melodies[id] || [440];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = id === "2" ? "triangle" : "sine";
+        osc.frequency.value = freq;
+
+        const start = ctx.currentTime + idx * 0.12;
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.2, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.2);
+      });
+    }
+
+    // 優先嘗試播放同目錄下的 1.wav / 2.wav / 3.wav，若不存在則自動改播合成音效
+    let currentAudio = null;
+    function playSound(id) {
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio = null;
+      }
+
+      const wavFile = SOUND_MAP[id];
+      const audio = new Audio(wavFile);
+      currentAudio = audio;
+
+      audio.play().catch(() => {
+        playSynthSound(id);
+      });
+    }
+
+    async function loadCharacter(id) {
+      buttons.forEach(btn => btn.classList.toggle("active", btn.dataset.id === id));
+      playSound(id);
+
+      // 若已快取，直接顯示
+      if (imageCache[id]) {
+        const data = imageCache[id];
+        statusText.style.display = "none";
+        characterImg.src = data.imageDataUrl;
+        characterImg.style.display = "block";
+        caption.textContent = data.name;
+        return;
+      }
+
+      // 顯示載入狀態
+      characterImg.style.display = "none";
+      statusText.style.display = "block";
+      statusText.textContent = "載入圖片中...";
+      caption.textContent = "";
+
+      try {
+        const res = await fetch(`${GAS_WEB_APP_URL}?item=${encodeURIComponent(id)}`);
+        const data = await res.json();
+
+        if (!data.ok) {
+          throw new Error(data.error || "後端回傳錯誤");
+        }
+
+        imageCache[id] = data;
+        statusText.style.display = "none";
+        characterImg.src = data.imageDataUrl;
+        characterImg.style.display = "block";
+        caption.textContent = data.name;
+      } catch (err) {
+        statusText.textContent = `無法載入圖片：\n${err.message}`;
+        caption.textContent = "";
+      }
+    }
+
+    buttons.forEach(btn => {
+      btn.addEventListener("click", () => loadCharacter(btn.dataset.id));
+    });
+  </script>
+</body>
+</html>
